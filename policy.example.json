@@ -1,0 +1,6 @@
+{
+  "restart_services": {
+    "cloud": "nginx"
+  },
+  "cooldown_seconds": 3600
+}

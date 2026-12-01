@@ -1,0 +1,132 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from autorecover import load_policy, run_cycle
+from recovery import Diagnosis
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.config = {'host': 'example.test', 'ssh_port': 8022, 'ssh_user': 'termux',
+                       'services': {'cloud': 'http://example.test/health', 'ledger': 'http://example.test:8081/health'}}
+        self.policy = {'restart_services': {'cloud': 'nginx'}, 'cooldown_seconds': 3600}
+        self.bad = Diagnosis('service', 'review', ('cloud',))
+
+    def test_only_confirmed_failed_allowlisted_service_can_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            config = {'host': 'example.test', 'ssh_port': 8022, 'ssh_user': 'termux',
+                      'services': {'cloud': 'http://example.test/health', 'ledger': 'http://example.test:8081/health'}}
+            policy = {'restart_services': {'cloud': 'nginx'}, 'cooldown_seconds': 3600}
+            bad = Diagnosis('service', 'review', ('cloud',))
+            with patch('autorecover.diagnose', side_effect=[bad, bad, bad]), \
+                 patch('autorecover.restart_service', return_value=True) as restart, \
+                 patch('autorecover.time.sleep'):
+                result = run_cycle(config, policy, state, apply=True)
+            self.assertEqual(result['action'], 'restart_attempted')
+            restart.assert_called_once_with(config, 'nginx')
+
+    def test_policy_rejects_shell_metacharacters(self):
+        with self.assertRaises(ValueError):
+            load_policy({'restart_services': {'cloud': 'nginx; reboot'}})
+
+    def test_dry_run_never_restarts_or_writes_state(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            with patch('autorecover.diagnose', side_effect=[self.bad, self.bad]), \
+                 patch('autorecover.restart_service') as restart, patch('autorecover.time.sleep'):
+                result = run_cycle(self.config, self.policy, state)
+            self.assertEqual(result['action'], 'would_restart')
+            restart.assert_not_called()
+            self.assertFalse(state.exists())
+
+    def test_ssh_failure_on_confirmation_never_restarts(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch('autorecover.diagnose', side_effect=[self.bad, Diagnosis('ssh', 'none', ('cloud',))]), \
+                 patch('autorecover.restart_service') as restart, patch('autorecover.time.sleep'):
+                result = run_cycle(self.config, self.policy, Path(root) / 'state.json', apply=True)
+            self.assertEqual(result['reason'], 'failure_not_confirmed')
+            restart.assert_not_called()
+
+    def test_second_run_obeys_cooldown_even_if_first_restart_failed(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            with patch('autorecover.diagnose', return_value=self.bad), \
+                 patch('autorecover.restart_service', return_value=False) as restart, \
+                 patch('autorecover.time.sleep'):
+                first = run_cycle(self.config, self.policy, state, apply=True)
+                second = run_cycle(self.config, self.policy, state, apply=True)
+            self.assertEqual(first['action'], 'restart_failed')
+            self.assertEqual(second['reason'], 'cooldown')
+            restart.assert_called_once()
+
+    def test_rejects_unmapped_or_ssh_service(self):
+        for mapping in ({'other': 'nginx'}, {'cloud': 'sshd'}, {'cloud': '../nginx'}):
+            with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                load_policy({'restart_services': mapping, 'cooldown_seconds': 3600}, self.config)
+
+    def test_remote_restart_uses_absolute_termux_commands_and_strict_ssh(self):
+        from autorecover import restart_service
+        with patch('autorecover.subprocess.run') as run:
+            run.return_value.returncode = 0
+            self.assertTrue(restart_service(self.config, 'nginx'))
+        command = run.call_args.args[0]
+        self.assertIn('StrictHostKeyChecking=yes', command)
+        self.assertEqual(command[-5:], ['/data/data/com.termux/files/usr/bin/env',
+                                        'SVDIR=/data/data/com.termux/files/usr/var/service',
+                                        '/data/data/com.termux/files/usr/bin/sv', 'restart', 'nginx'])
+        self.assertNotIn('shell', run.call_args.kwargs)
+
+    def test_restart_function_itself_rejects_untrusted_service_name(self):
+        from autorecover import restart_service
+        with patch('autorecover.subprocess.run') as run, self.assertRaises(ValueError):
+            restart_service(self.config, 'nginx; reboot')
+        run.assert_not_called()
+
+    def test_nonfinite_state_fails_closed_before_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            state.write_text('{"example.test:8022:termux:nginx": NaN}')
+            state.chmod(0o600)
+            with patch('autorecover.diagnose', return_value=self.bad), \
+                 patch('autorecover.restart_service') as restart, patch('autorecover.time.sleep'):
+                with self.assertRaises(ValueError):
+                    run_cycle(self.config, self.policy, state, apply=True)
+            restart.assert_not_called()
+
+    def test_insecure_state_directory_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'public'
+            path.mkdir(mode=0o777)
+            path.chmod(0o777)
+            with patch('autorecover.restart_service') as restart, self.assertRaises(ValueError):
+                run_cycle(self.config, self.policy, path / 'state.json', apply=True)
+            restart.assert_not_called()
+
+    def test_postcheck_ssh_failure_does_not_claim_recovery(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch('autorecover.diagnose', side_effect=[self.bad, self.bad,
+                 Diagnosis('ssh', 'none', ())]), \
+                 patch('autorecover.restart_service', return_value=True), patch('autorecover.time.sleep'):
+                result = run_cycle(self.config, self.policy, Path(root) / 'state.json', apply=True)
+            self.assertEqual(result['action'], 'restart_attempted')
+            self.assertEqual(result['postcheck_layer'], 'ssh')
+
+    def test_state_symlink_cannot_bypass_cooldown(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            other = Path(root) / 'other.json'
+            other.write_text('{}')
+            state.symlink_to(other)
+            with patch('autorecover.diagnose', return_value=self.bad), \
+                 patch('autorecover.restart_service') as restart, patch('autorecover.time.sleep'), \
+                 self.assertRaises(OSError):
+                run_cycle(self.config, self.policy, state, apply=True)
+            restart.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
