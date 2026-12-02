@@ -94,7 +94,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn('StrictHostKeyChecking=yes', command)
         self.assertEqual(command[-5:], ['/data/data/com.termux/files/usr/bin/env',
                                         'SVDIR=/data/data/com.termux/files/usr/var/service',
-                                        '/data/data/com.termux/files/usr/bin/sv', 'restart', 'nginx'])
+                                        '/data/data/com.termux/files/usr/bin/sv', 'try-restart', 'nginx'])
         self.assertNotIn('shell', run.call_args.kwargs)
 
     def test_down_or_unknown_runit_target_is_never_restarted(self):

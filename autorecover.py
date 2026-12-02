@@ -54,7 +54,8 @@ def restart_service(config: dict, service: str) -> bool:
         # An intentionally stopped or unknown runit target must not be started.
         if status.returncode != 0 or not status.stdout.startswith(f"run: {service}: ".encode("ascii")):
             return False
-        return subprocess.run([*command, "restart", service], capture_output=True, timeout=15).returncode == 0
+        # try-restart cannot turn an intervening stopped target back on.
+        return subprocess.run([*command, "try-restart", service], capture_output=True, timeout=15).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
