@@ -115,6 +115,16 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(result['action'], 'restart_attempted')
             self.assertEqual(result['postcheck_layer'], 'ssh')
 
+    def test_other_endpoint_still_failed_does_not_claim_recovery(self):
+        with tempfile.TemporaryDirectory() as root:
+            both_bad = Diagnosis('service', 'review', ('cloud', 'ledger'))
+            other_bad = Diagnosis('service', 'review', ('ledger',))
+            with patch('autorecover.diagnose', side_effect=[both_bad, both_bad, other_bad]), \
+                 patch('autorecover.restart_service', return_value=True), patch('autorecover.time.sleep'):
+                result = run_cycle(self.config, self.policy, Path(root) / 'state.json', apply=True)
+            self.assertEqual(result['action'], 'restart_attempted')
+            self.assertEqual(result['postcheck_layer'], 'service')
+
     def test_state_symlink_cannot_bypass_cooldown(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root) / 'state.json'

@@ -141,9 +141,9 @@ def _cycle(config: dict, policy: dict, state_path: Path, *, apply: bool) -> dict
         return {"action": "restart_failed", "service": service}
     time.sleep(5)
     after = diagnose(config)
-    return {"action": "recovered" if after.layer == "healthy" or
-            (after.layer == "service" and service not in after.affected) else "restart_attempted",
-            "service": service, "postcheck_layer": after.layer}
+    return {"action": "recovered" if after.layer == "healthy" else "restart_attempted",
+            "service": service, "postcheck_layer": after.layer,
+            "remaining_affected": list(after.affected)}
 
 
 def result_exit_code(result: dict) -> int:
