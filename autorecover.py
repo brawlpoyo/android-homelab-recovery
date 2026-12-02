@@ -80,6 +80,11 @@ def _write_state(path: Path, data: dict) -> None:
             file.flush()
             os.fsync(file.fileno())
         os.replace(name, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory_fd)  # Durable rename before a remote restart.
+        finally:
+            os.close(directory_fd)
     finally:
         if os.path.exists(name):
             os.unlink(name)
@@ -141,6 +146,13 @@ def _cycle(config: dict, policy: dict, state_path: Path, *, apply: bool) -> dict
             "service": service, "postcheck_layer": after.layer}
 
 
+def result_exit_code(result: dict) -> int:
+    """Keep unresolved incidents visible to unattended callers."""
+    if result["action"] == "none":
+        return 0 if result["reason"] == "healthy" else 1
+    return 0 if result["action"] == "recovered" else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Opt-in Termux runit recovery; dry-run unless --apply")
     parser.add_argument("config", help="private diagnosis JSON config")
@@ -157,7 +169,7 @@ def main() -> None:
     except (OSError, ValueError, UnicodeError, json.JSONDecodeError, BlockingIOError) as error:
         parser.error(f"Cannot run recovery: {error}")
     print(json.dumps(result))
-    sys.exit(0 if result["action"] in {"none", "recovered", "would_restart"} else 1)
+    sys.exit(result_exit_code(result))
 
 
 if __name__ == "__main__":

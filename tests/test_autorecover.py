@@ -127,6 +127,37 @@ class RecoveryTests(unittest.TestCase):
                 run_cycle(self.config, self.policy, state, apply=True)
             restart.assert_not_called()
 
+    def test_dangling_state_symlink_cannot_reset_cooldown(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            state.symlink_to(Path(root) / 'missing.json')
+            with patch('autorecover.diagnose', return_value=self.bad), \
+                 patch('autorecover.restart_service') as restart, patch('autorecover.time.sleep'), \
+                 self.assertRaises(OSError):
+                run_cycle(self.config, self.policy, state, apply=True)
+            restart.assert_not_called()
+
+    def test_state_directory_is_fsynced_before_restart(self):
+        import os
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            real_fsync = os.fsync
+            with patch('autorecover.diagnose', return_value=self.bad), \
+                 patch('autorecover.restart_service', return_value=False) as restart, \
+                 patch('autorecover.time.sleep'), patch('autorecover.os.fsync', wraps=real_fsync) as fsync:
+                run_cycle(self.config, self.policy, state, apply=True)
+            restart.assert_called_once()
+            self.assertGreaterEqual(fsync.call_count, 2)
+
+    def test_unhealthy_unreachable_is_not_silent_success(self):
+        from autorecover import result_exit_code
+        for reason in ('unreachable_or_stopped', 'ssh', 'no_allowlisted_failure', 'cooldown'):
+            self.assertEqual(result_exit_code({'action': 'none', 'reason': reason}), 1)
+        self.assertEqual(result_exit_code({'action': 'none', 'reason': 'healthy'}), 0)
+        self.assertEqual(result_exit_code({'action': 'recovered'}), 0)
+        self.assertEqual(result_exit_code({'action': 'would_restart'}), 1)
+        self.assertEqual(result_exit_code({'action': 'restart_attempted'}), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
