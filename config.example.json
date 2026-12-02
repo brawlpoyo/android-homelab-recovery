@@ -4,7 +4,6 @@
   "ssh_user": "termux",
   "ssh_key": "/home/you/.ssh/id_ed25519_android",
   "services": {
-    "cloud": "http://android.example.test:8080/status.php",
-    "ledger": "http://android.example.test:8081/health"
+    "demo": "http://android.example.test:8080/health"
   }
 }
