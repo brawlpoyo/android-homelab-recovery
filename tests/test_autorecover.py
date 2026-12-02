@@ -86,13 +86,26 @@ class RecoveryTests(unittest.TestCase):
         from autorecover import restart_service
         with patch('autorecover.subprocess.run') as run:
             run.return_value.returncode = 0
+            run.return_value.stdout = b'run: nginx: (pid 42) 5s\n'
             self.assertTrue(restart_service(self.config, 'nginx'))
         command = run.call_args.args[0]
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0][-2:], ['status', 'nginx'])
         self.assertIn('StrictHostKeyChecking=yes', command)
         self.assertEqual(command[-5:], ['/data/data/com.termux/files/usr/bin/env',
                                         'SVDIR=/data/data/com.termux/files/usr/var/service',
                                         '/data/data/com.termux/files/usr/bin/sv', 'restart', 'nginx'])
         self.assertNotIn('shell', run.call_args.kwargs)
+
+    def test_down_or_unknown_runit_target_is_never_restarted(self):
+        from autorecover import restart_service
+        for status in (b'down: nginx: 3s, normally up\n', b'fail: nginx: unable to change to service directory\n'):
+            with self.subTest(status=status), patch('autorecover.subprocess.run') as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = status
+                self.assertFalse(restart_service(self.config, 'nginx'))
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0][-2:], ['status', 'nginx'])
 
     def test_restart_function_itself_rejects_untrusted_service_name(self):
         from autorecover import restart_service

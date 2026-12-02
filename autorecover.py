@@ -48,9 +48,13 @@ def restart_service(config: dict, service: str) -> bool:
         command.extend(["-i", config["ssh_key"], "-o", "IdentitiesOnly=yes"])
     user = config.get("ssh_user", "")
     command.extend([f"{user}@{config['host']}" if user else config["host"],
-                    f"{PREFIX}/bin/env", f"SVDIR={PREFIX}/var/service", f"{PREFIX}/bin/sv", "restart", service])
+                    f"{PREFIX}/bin/env", f"SVDIR={PREFIX}/var/service", f"{PREFIX}/bin/sv"])
     try:
-        return subprocess.run(command, capture_output=True, timeout=15).returncode == 0
+        status = subprocess.run([*command, "status", service], capture_output=True, timeout=15)
+        # An intentionally stopped or unknown runit target must not be started.
+        if status.returncode != 0 or not status.stdout.startswith(f"run: {service}: ".encode("ascii")):
+            return False
+        return subprocess.run([*command, "restart", service], capture_output=True, timeout=15).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
