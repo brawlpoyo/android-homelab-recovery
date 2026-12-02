@@ -120,20 +120,25 @@ def _cycle(config: dict, policy: dict, state_path: Path, *, apply: bool) -> dict
     candidates = [s for s in policy["restart_services"] if s in first.affected]
     if not candidates:
         return {"action": "none", "reason": "no_allowlisted_failure"}
-    service = candidates[0]  # Never restart multiple services in one run.
     time.sleep(5)
     second = diagnose(config)
-    if second.layer != "service" or service not in second.affected:
+    confirmed = [s for s in candidates if second.layer == "service" and s in second.affected]
+    if not confirmed:
         return {"action": "none", "reason": "failure_not_confirmed"}
-    target = policy["restart_services"][service]
     if not apply:
-        return {"action": "would_restart", "service": service, "target": target}
+        service = confirmed[0]
+        return {"action": "would_restart", "service": service,
+                "target": policy["restart_services"][service]}
     state = _read_state(state_path)
-    key = f"{config['host']}:{config.get('ssh_port', 22)}:{config.get('ssh_user', '')}:{target}"
     now = time.time()
-    last = state.get(key, 0)
-    if now < last or now - last < policy["cooldown_seconds"]:
-        return {"action": "none", "reason": "cooldown", "service": service}
+    for service in confirmed:
+        target = policy["restart_services"][service]
+        key = f"{config['host']}:{config.get('ssh_port', 22)}:{config.get('ssh_user', '')}:{target}"
+        last = state.get(key, 0)
+        if now >= last and now - last >= policy["cooldown_seconds"]:
+            break  # Never restart multiple services in one run.
+    else:
+        return {"action": "none", "reason": "cooldown", "service": confirmed[0]}
     state[key] = now
     _write_state(state_path, state)  # Fail closed if cooldown cannot be persisted.
     attempted = restart_service(config, target)

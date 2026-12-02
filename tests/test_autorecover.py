@@ -63,6 +63,20 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(second['reason'], 'cooldown')
             restart.assert_called_once()
 
+    def test_cooling_target_does_not_starve_another_failed_target(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state.json'
+            policy = {'restart_services': {'cloud': 'nginx', 'ledger': 'ledgerd'}, 'cooldown_seconds': 3600}
+            both_bad = Diagnosis('service', 'review', ('cloud', 'ledger'))
+            with patch('autorecover.diagnose', return_value=both_bad), \
+                 patch('autorecover.restart_service', return_value=False) as restart, \
+                 patch('autorecover.time.sleep'):
+                first = run_cycle(self.config, policy, state, apply=True)
+                second = run_cycle(self.config, policy, state, apply=True)
+            self.assertEqual(first['service'], 'cloud')
+            self.assertEqual(second['service'], 'ledger')
+            self.assertEqual(restart.call_count, 2)
+
     def test_rejects_unmapped_or_ssh_service(self):
         for mapping in ({'other': 'nginx'}, {'cloud': 'sshd'}, {'cloud': '../nginx'}):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
